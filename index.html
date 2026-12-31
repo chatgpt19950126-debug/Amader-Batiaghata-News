@@ -123,7 +123,17 @@
     function getShortText(text = '', limit = MAX_DESC_LENGTH) {
       const clean = text.trim();
       if (clean.length <= limit) return clean;
-      return clean.slice(0, limit).trim() + '...';
+      // শব্দের মাঝখানে না কেটে পূর্ণ বাক্য (।) বা শেষ স্পেসের পর কাটার চেষ্টা করবে
+      const sliced = clean.slice(0, limit);
+      const lastDanda = sliced.lastIndexOf('।');
+      if (lastDanda > limit * 0.5) {
+        return sliced.slice(0, lastDanda + 1).trim();
+      }
+      const lastSpace = sliced.lastIndexOf(' ');
+      if (lastSpace > 0) {
+        return sliced.slice(0, lastSpace).trim() + '...';
+      }
+      return sliced + '...';
     }
 
     // খবরের বিষয়বস্তু অনুযায়ী স্বয়ংক্রিয় হ্যাশট্যাগ তৈরির ফাংশন
