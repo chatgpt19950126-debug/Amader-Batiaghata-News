@@ -1,4 +1,3 @@
-```html
 <!DOCTYPE html>
 <html lang="bn">
 <head>
@@ -98,6 +97,18 @@
     .btn-dl { background: #198754; color: #fff; }
     .btn-read { background: #ffc107; color: #000; }
     .btn-skip { background: #e4e6eb; color: #1c1e21; }
+    .btn-clear-all {
+      background: #dc3545;
+      color: #fff;
+      width: 100%;
+      margin-top: 10px;
+      padding: 10px;
+      border-radius: 8px;
+      border: none;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
     .toast {
       position: fixed;
       bottom: 20px;
@@ -120,13 +131,14 @@
   <div class="header">
     <h1>আমাদের বটিয়াঘাটা নিউজ</h1>
     <p id="count">লোড হচ্ছে...</p>
+    <button id="clearAllBtn" class="btn-clear-all" style="display:none;">🗑️ সব নিউজ মুছে ফেলুন</button>
   </div>
   <div id="list"></div>
   <div id="toast" class="toast"></div>
 
   <script>
     const HIDDEN_KEY = 'hidden_news_links';
-    const MAX_WORDS = 700;
+    const MAX_WORDS = 500;
     let allNews = [];
 
     function showToast(msg) {
@@ -145,27 +157,42 @@
 
     function generateHashtags(item) {
       const content = `${item.title || ''} ${item.description || ''}`;
-      const tags = new Set(['#আমাদের_বটিয়াঘাটা_নিউজ', '#বাংলাদেশ', '#সর্বশেষ_সংবাদ']);
+      const tags = new Set([
+        '#আমাদের_বটিয়াঘাটা_নিউজ',
+        '#AmaderBatiaghataNews',
+        '#বাংলাদেশ',
+        '#Bangladesh',
+        '#সর্বশেষ_সংবাদ',
+        '#BreakingNews'
+      ]);
 
       const rules = [
-        { keys: ['বটিয়াঘাটা', 'বটিয়াঘাটা'], tag: '#বটিয়াঘাটা' },
-        { keys: ['খুলনা'], tag: '#খুলনা' },
-        { keys: ['ঢাকা'], tag: '#ঢাকা' },
-        { keys: ['ক্রিকেট', 'ফুটবল', 'ম্যাচ', 'খেলা', 'স্টেডিয়াম', 'স্টেডিয়াম', 'টুর্নামেন্ট'], tag: '#খেলাধুলা' },
-        { keys: ['অর্থনীতি', 'ব্যাংক', 'ডলার', 'টাকা', 'রপ্তানি', 'আমদানি', 'মূল্যস্ফীতি', 'ঋণ', 'রেমিট্যান্স', 'প্রবাসী', 'বাজেট'], tag: '#অর্থনীতি' },
-        { keys: ['নির্বাচন', 'সরকার', 'সংসদ', 'মন্ত্রী', 'রাজনীতি', 'বিএনপি', 'আওয়ামী', 'জামায়াত'], tag: '#রাজনীতি' },
-        { keys: ['শিক্ষা', 'পরীক্ষা', 'স্কুল', 'কলেজ', 'বিশ্ববিদ্যালয়', 'বিশ্ববিদ্যালয়', 'শিক্ষার্থী'], tag: '#শিক্ষা' },
-        { keys: ['স্বাস্থ্য', 'হাসপাতাল', 'ডাক্তার', 'চিকিৎসা', 'রোগ', 'ওষুধ'], tag: '#স্বাস্থ্য' },
-        { keys: ['পুলিশ', 'হত্যা', 'গ্রেপ্তার', 'মামলা', 'আদালত', 'দুর্নীতি', 'অপরাধ'], tag: '#অপরাধ' },
-        { keys: ['প্রযুক্তি', 'ইন্টারনেট', 'মোবাইল', 'ফেসবুক', 'এআই', 'গুগল'], tag: '#প্রযুক্তি' },
-        { keys: ['মধ্যপ্রাচ্য', 'যুক্তরাষ্ট্র', 'ভারত', 'পাকিস্তান', 'যুদ্ধ', 'জাতিসংঘ', 'আন্তর্জাতিক'], tag: '#আন্তর্জাতিক' },
-        { keys: ['আবহাওয়া', 'আবহাওয়া', 'বৃষ্টি', 'শীত', 'তাপমাত্রা', 'ঘূর্ণিঝড়', 'বন্যা'], tag: '#আবহাওয়া' }
+        { keys: ['বটিয়াঘাটা', 'বটিয়াঘাটা'], tag: ['#বটিয়াঘাটা', '#Batiaghata'] },
+        { keys: ['খুলনা'], tag: ['#খুলনা', '#Khulna'] },
+        { keys: ['ঢাকা'], tag: ['#ঢাকা', '#Dhaka'] },
+        { keys: ['ক্রিকেট', 'ফুটবল', 'ম্যাচ', 'খেলা', 'স্টেডিয়াম', 'স্টেডিয়াম', 'টুর্নামেন্ট'], tag: ['#খেলাধুলা', '#Sports'] },
+        { keys: ['অর্থনীতি', 'ব্যাংক', 'ডলার', 'টাকা', 'রপ্তানি', 'আমদানি', 'মূল্যস্ফীতি', 'ঋণ', 'রেমিট্যান্স', 'প্রবাসী', 'বাজেট'], tag: ['#অর্থনীতি', '#Economy'] },
+        { keys: ['নির্বাচন', 'সরকার', 'সংসদ', 'মন্ত্রী', 'রাজনীতি', 'বিএনপি', 'আওয়ামী', 'জামায়াত'], tag: ['#রাজনীতি', '#Politics'] },
+        { keys: ['শিক্ষা', 'পরীক্ষা', 'স্কুল', 'কলেজ', 'বিশ্ববিদ্যালয়', 'বিশ্ববিদ্যালয়', 'শিক্ষার্থী'], tag: ['#শিক্ষা', '#Education'] },
+        { keys: ['স্বাস্থ্য', 'হাসপাতাল', 'ডাক্তার', 'চিকিৎসা', 'রোগ', 'ওষুধ'], tag: ['#স্বাস্থ্য', '#Health'] },
+        { keys: ['পুলিশ', 'হত্যা', 'গ্রেপ্তার', 'মামলা', 'আদালত', 'দুর্নীতি', 'অপরাধ'], tag: ['#অপরাধ', '#Crime'] },
+        { keys: ['প্রযুক্তি', 'ইন্টারনেট', 'মোবাইল', 'ফেসবুক', 'এআই', 'গুগল'], tag: ['#প্রযুক্তি', '#Tech'] },
+        { keys: ['মধ্যপ্রাচ্য', 'যুক্তরাষ্ট্র', 'ভারত', 'পাকিস্তান', 'যুদ্ধ', 'জাতিসংঘ', 'আন্তর্জাতিক'], tag: ['#আন্তর্জাতিক', '#WorldNews'] },
+        { keys: ['আবহাওয়া', 'আবহাওয়া', 'বৃষ্টি', 'শীত', 'তাপমাত্রা', 'ঘূর্ণিঝড়', 'বন্যা'], tag: ['#আবহাওয়া', '#Weather'] }
       ];
 
       rules.forEach(rule => {
         if (rule.keys.some(k => content.includes(k))) {
-          tags.add(rule.tag);
+          rule.tag.forEach(t => tags.add(t));
         }
+      });
+
+      if (item.source) {
+        tags.add('#' + item.source.replace(/\s+/g, '_'));
+      }
+
+      return Array.from(tags).slice(0, 10).join(' ');
+    }
       });
 
       if (item.source) {
@@ -192,58 +219,21 @@
       render();
     }
 
-    async function downloadImageWithSource(url, title, source) {
-      try {
-        const res = await fetch(url);
-        const blob = await res.blob();
-        const img = await createImageBitmap(blob);
-
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width;
-        canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0);
-
-        const label = `সূত্র: ${source || 'সংবাদ'}`;
-        const fontSize = Math.max(18, Math.round(canvas.width * 0.032));
-        ctx.font = `bold ${fontSize}px system-ui, sans-serif`;
-        const paddingX = Math.round(fontSize * 0.7);
-        const paddingY = Math.round(fontSize * 0.45);
-        const textWidth = ctx.measureText(label).width;
-        const boxW = textWidth + paddingX * 2;
-        const boxH = fontSize + paddingY * 2;
-        const boxX = 16;
-        const boxY = canvas.height - boxH - 16;
-
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
-        ctx.beginPath();
-        ctx.roundRect(boxX, boxY, boxW, boxH, 8);
-        ctx.fill();
-
-        ctx.fillStyle = '#ffffff';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(label, boxX + paddingX, boxY + boxH / 2);
-
-        canvas.toBlob(outBlob => {
-          if (!outBlob) return;
-          const a = document.createElement('a');
-          a.href = URL.createObjectURL(outBlob);
-          a.download = (title.slice(0, 20).replace(/\s+/g, '_') || 'news') + '.jpg';
-          a.click();
-          URL.revokeObjectURL(a.href);
-          showToast('সূত্রসহ ছবি ডাউনলোড হচ্ছে...');
-        }, 'image/jpeg', 0.92);
-      } catch {
-        window.open(url, '_blank');
-        showToast('CORS সীমাবদ্ধতায় মূল ছবি খুলেছে, চেপে ধরে সেভ করুন।');
-      }
+    function clearAllNews() {
+      const hidden = new Set(getHidden());
+      allNews.forEach(item => hidden.add(item.link));
+      localStorage.setItem(HIDDEN_KEY, JSON.stringify(Array.from(hidden)));
+      showToast('সব নিউজ মুছে ফেলা হয়েছে!');
+      render();
+    }
     }
 
     function copyOnlyText(item) {
       const bodyText = limitWords(item.description || '');
-      const text = `${item.title}\n\n${bodyText}`;
+      const hashtags = generateHashtags(item);
+      const text = `${item.title}\n\n${bodyText}\n\n${hashtags}`;
       navigator.clipboard.writeText(text).then(() => {
-        showToast('শুধু লেখা কপি হয়েছে!');
+        showToast('লেখা ও হ্যাশট্যাগ কপি হয়েছে!');
       }).catch(() => {
         showToast('কপি করা যায়নি, আবার চেষ্টা করুন।');
       });
@@ -265,6 +255,10 @@
       const hidden = getHidden();
       const visible = allNews.filter(item => !hidden.includes(item.link));
       document.getElementById('count').innerText = `পোস্টের জন্য বাকি আছে: ${visible.length} টি খবর`;
+
+      const clearAllBtn = document.getElementById('clearAllBtn');
+      clearAllBtn.style.display = visible.length > 0 ? 'block' : 'none';
+      clearAllBtn.onclick = clearAllNews;
 
       const list = document.getElementById('list');
       if (visible.length === 0) {
@@ -320,4 +314,3 @@
   </script>
 </body>
 </html>
-```
