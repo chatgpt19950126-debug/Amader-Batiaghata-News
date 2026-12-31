@@ -1,6 +1,7 @@
 ```javascript
 const fs = require('fs');
 
+// যেসব RSS ফিড থেকে খবর সংগ্রহ করা হবে
 const FEEDS = [
   { name: 'প্রথম আলো', url: 'https://www.prothomalo.com/feed/' }
 ];
@@ -9,6 +10,9 @@ const OUTPUT_FILE = 'news.json';
 const MAX_ITEMS = 60;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
 
+/**
+ * HTML ট্যাগ ও এন্টিটি পরিষ্কার করে সাধারণ টেক্সটে রূপান্তর করে
+ */
 function cleanText(str = '') {
   return str
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
@@ -23,11 +27,17 @@ function cleanText(str = '') {
     .trim();
 }
 
+/**
+ * XML/RSS ব্লকের ভেতর থেকে নির্দিষ্ট ট্যাগের কনটেন্ট বের করে
+ */
 function getTag(block, tag) {
   const match = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
   return match ? match[1] : '';
 }
 
+/**
+ * RSS আইটেম থেকে ছবির URL বের করে
+ */
 function extractImage(block) {
   const media = block.match(/<(?:media:content|media:thumbnail)[^>]+url=["']([^"']+)["'][^>]*>/i);
   if (media && !/medium=["']video/i.test(media[0])) {
@@ -42,6 +52,9 @@ function extractImage(block) {
   return '';
 }
 
+/**
+ * সময়কে এশিয়া/ঢাকা (বাংলাদেশ) ফরম্যাটে রূপান্তর করে
+ */
 function formatBdTime(dateStr) {
   if (!dateStr) return '';
   const d = new Date(dateStr);
@@ -55,6 +68,9 @@ function formatBdTime(dateStr) {
   });
 }
 
+/**
+ * মূল সংবাদ লিংক থেকে প্যারাগ্রাফগুলো সংগ্রহ করার চেষ্টা করে
+ */
 async function fetchFullArticle(url) {
   try {
     const res = await fetch(url, {
@@ -74,6 +90,9 @@ async function fetchFullArticle(url) {
   }
 }
 
+/**
+ * Gemini API দিয়ে খবরটি সর্বোচ্চ ৭০০ শব্দের মধ্যে বিস্তারিত রিরাইট করে
+ */
 async function rewriteWithGemini(title, rawContent) {
   if (!GEMINI_API_KEY || !rawContent) {
     return rawContent;
@@ -126,6 +145,9 @@ async function rewriteWithGemini(title, rawContent) {
   return rawContent;
 }
 
+/**
+ * একটি RSS ফিড থেকে নতুন আইটেমগুলো সংগ্রহ করে
+ */
 async function fetchFeed(feed, seenLinks) {
   try {
     const res = await fetch(feed.url, {
@@ -162,6 +184,7 @@ async function fetchFeed(feed, seenLinks) {
         description = fullText;
       }
 
+      // প্রতি রানে সর্বোচ্চ ১০টি নতুন খবর Gemini দিয়ে রিরাইট করা হবে
       if (GEMINI_API_KEY && description.length > 30 && rewriteCount < 10) {
         description = await rewriteWithGemini(title, description);
         rewriteCount++;
@@ -188,6 +211,9 @@ async function fetchFeed(feed, seenLinks) {
   }
 }
 
+/**
+ * মূল ফাংশন: news.json লোড, মার্জ ও সেভ করে
+ */
 async function main() {
   let existing = [];
   if (fs.existsSync(OUTPUT_FILE)) {
@@ -219,5 +245,8 @@ async function main() {
   console.log(`Updated ${OUTPUT_FILE} with ${freshItems.length} new items.`);
 }
 
-main();
+main().catch(err => {
+  console.error('Fatal error:', err);
+  process.exit(1);
+});
 ```
