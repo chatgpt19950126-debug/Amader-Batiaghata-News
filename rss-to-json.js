@@ -1,4 +1,3 @@
-```javascript
 const fs = require('fs');
 
 // যেসব RSS ফিড থেকে খবর সংগ্রহ করা হবে
@@ -31,8 +30,14 @@ function cleanText(str = '') {
  * XML/RSS ব্লকের ভেতর থেকে নির্দিষ্ট ট্যাগের কনটেন্ট বের করে
  */
 function getTag(block, tag) {
-  const match = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
-  return match ? match[1] : '';
+  const openMatch = block.match(new RegExp(`<${tag}(?:\\s|>)`, 'i'));
+  if (!openMatch) return '';
+  const start = block.indexOf('>', openMatch.index);
+  if (start === -1) return '';
+  const endTag = `</${tag}>`;
+  const end = block.toLowerCase().indexOf(endTag.toLowerCase(), start + 1);
+  if (end === -1) return '';
+  return block.slice(start + 1, end);
 }
 
 /**
@@ -249,4 +254,3 @@ main().catch(err => {
   console.error('Fatal error:', err);
   process.exit(1);
 });
-```
