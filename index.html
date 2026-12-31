@@ -54,6 +54,13 @@
       margin-bottom: 12px;
       white-space: pre-line;
     }
+    .tags {
+      font-size: 13px;
+      color: #0d6efd;
+      font-weight: 500;
+      margin-bottom: 10px;
+      line-height: 1.4;
+    }
     .btn-row {
       display: flex;
       gap: 8px;
@@ -103,6 +110,7 @@
 
   <script>
     const HIDDEN_KEY = 'hidden_news_links';
+    const MAX_DESC_LENGTH = 500; // ফেসবুক লাইটের জন্য সর্বোচ্চ অক্ষর সীমা
     let allNews = [];
 
     function showToast(msg) {
@@ -110,6 +118,45 @@
       toast.innerText = msg;
       toast.classList.add('show');
       setTimeout(() => toast.classList.remove('show'), 2500);
+    }
+
+    function getShortText(text = '', limit = MAX_DESC_LENGTH) {
+      const clean = text.trim();
+      if (clean.length <= limit) return clean;
+      return clean.slice(0, limit).trim() + '...';
+    }
+
+    // খবরের বিষয়বস্তু অনুযায়ী স্বয়ংক্রিয় হ্যাশট্যাগ তৈরির ফাংশন
+    function generateHashtags(item) {
+      const content = `${item.title || ''} ${item.description || ''}`;
+      const tags = new Set(['#আমাদের_বটিয়াঘাটা_নিউজ', '#বাংলাদেশ', '#সর্বশেষ_সংবাদ']);
+
+      const rules = [
+        { keys: ['বটিয়াঘাটা', 'বটিয়াঘাটা'], tag: '#বটিয়াঘাটা' },
+        { keys: ['খুলনা'], tag: '#খুলনা' },
+        { keys: ['ঢাকা'], tag: '#ঢাকা' },
+        { keys: ['ক্রিকেট', 'ফুটবল', 'ম্যাচ', 'খেলা', 'স্টেডিয়াম', 'স্টেডিয়াম', 'টুর্নামেন্ট'], tag: '#খেলাধুলা' },
+        { keys: ['অর্থনীতি', 'ব্যাংক', 'ডলার', 'টাকা', 'রপ্তানি', 'আমদানি', 'মূল্যস্ফীতি', 'ঋণ', 'রেমিট্যান্স', 'প্রবাসী', 'বাজেট'], tag: '#অর্থনীতি' },
+        { keys: ['নির্বাচন', 'সরকার', 'সংসদ', 'মন্ত্রী', 'রাজনীতি', 'বিএনপি', 'আওয়ামী', 'জামায়াত'], tag: '#রাজনীতি' },
+        { keys: ['শিক্ষা', 'পরীক্ষা', 'স্কুল', 'কলেজ', 'বিশ্ববিদ্যালয়', 'বিশ্ববিদ্যালয়', 'শিক্ষার্থী'], tag: '#শিক্ষা' },
+        { keys: ['স্বাস্থ্য', 'হাসপাতাল', 'ডাক্তার', 'চিকিৎসা', 'রোগ', 'ওষুধ'], tag: '#স্বাস্থ্য' },
+        { keys: ['পুলিশ', 'হত্যা', 'গ্রেপ্তার', 'মামলা', 'আদালত', 'দুর্নীতি', 'অপরাধ'], tag: '#অপরাধ' },
+        { keys: ['প্রযুক্তি', 'ইন্টারনেট', 'মোবাইল', 'ফেসবুক', 'এআই', 'গুগল'], tag: '#প্রযুক্তি' },
+        { keys: ['মধ্যপ্রাচ্য', 'যুক্তরাষ্ট্র', 'ভারত', 'পাকিস্তান', 'যুদ্ধ', 'জাতিসংঘ', 'আন্তর্জাতিক'], tag: '#আন্তর্জাতিক' },
+        { keys: ['আবহাওয়া', 'আবহাওয়া', 'বৃষ্টি', 'শীত', 'তাপমাত্রা', 'ঘূর্ণিঝড়', 'বন্যা'], tag: '#আবহাওয়া' }
+      ];
+
+      rules.forEach(rule => {
+        if (rule.keys.some(k => content.includes(k))) {
+          tags.add(rule.tag);
+        }
+      });
+
+      if (item.source) {
+        tags.add('#' + item.source.replace(/\s+/g, '_'));
+      }
+
+      return Array.from(tags).slice(0, 6).join(' ');
     }
 
     function getHidden() {
@@ -140,16 +187,17 @@
         URL.revokeObjectURL(a.href);
         showToast('ছবি ডাউনলোড হচ্ছে...');
       } catch {
-        // ব্রাউজার CORS ব্লক করলে ছবি নতুন ট্যাবে খুলে দেবে
         window.open(url, '_blank');
         showToast('নতুন ট্যাবে খোলা হয়েছে, চেপে ধরে সেভ করুন।');
       }
     }
 
     function copyAndHide(item) {
-      const text = `${item.title}\n\n${item.description || ''}\n\nসূত্র: ${item.source}\nবিস্তারিত: ${item.link}`;
+      const shortDesc = getShortText(item.description || '');
+      const hashtags = generateHashtags(item);
+      const text = `${item.title}\n\n${shortDesc}\n\nসূত্র: ${item.source}\nবিস্তারিত: ${item.link}\n\n${hashtags}`;
       navigator.clipboard.writeText(text).then(() => {
-        showToast('কপি হয়েছে ও তালিকা থেকে সরানো হলো!');
+        showToast('হ্যাশট্যাগসহ পোস্ট কপি হয়েছে ও সরানো হলো!');
         hideLink(item.link);
       }).catch(() => {
         showToast('কপি করা যায়নি, আবার চেষ্টা করুন।');
@@ -169,13 +217,16 @@
 
       list.innerHTML = '';
       visible.forEach(item => {
+        const shortDesc = getShortText(item.description || '', 300);
+        const hashtags = generateHashtags(item);
         const card = document.createElement('div');
         card.className = 'card';
         card.innerHTML = `
           ${item.image ? `<img src="${item.image}" alt="" />` : ''}
           <h2>${item.title}</h2>
           <div class="meta">সূত্র: ${item.source} • ${item.time || ''}</div>
-          ${item.description ? `<div class="desc">${item.description}</div>` : ''}
+          ${shortDesc ? `<div class="desc">${shortDesc}</div>` : ''}
+          <div class="tags">${hashtags}</div>
           <div class="btn-row">
             <button class="btn-cut">✂️ কাট করুন</button>
             ${item.image ? `<button class="btn-dl">📥 ছবি সেভ</button>` : ''}
