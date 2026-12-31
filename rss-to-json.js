@@ -1,256 +1,314 @@
-const fs = require('fs');
+import fs from 'fs/promises';
+import path from 'path';
+import crypto from 'crypto';
 
-// যেসব RSS ফিড থেকে খবর সংগ্রহ করা হবে
+const NEWS_FILE = path.resolve('news.json');
+const SEEN_FILE = path.resolve('seen.json');
+
+const CONFIG = {
+  maxArticlesPerRun: 10,
+  maxStoredNews: 60,
+  maxSeenHashes: 1500,
+  articleTimeoutMs: 12000,
+  feedTimeoutMs: 15000,
+  geminiTimeoutMs: 25000,
+  delayBetweenArticlesMs: 4500,
+  maxRetriesPerModel: 3,
+  baseRetryDelayMs: 2500,
+  maxWords: 500,
+  timezone: 'Asia/Dhaka',
+  geminiModels: [
+    process.env.GEMINI_MODEL,
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-1.5-flash',
+  ].filter(Boolean),
+};
+
 const FEEDS = [
-  { name: 'প্রথম আলো', url: 'https://www.prothomalo.com/feed/' }
+  { name: 'প্রথম আলো', url: 'https://www.prothomalo.com/feed/' },
 ];
 
-const OUTPUT_FILE = 'news.json';
-const MAX_ITEMS = 60;
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/**
- * HTML ট্যাগ ও এন্টিটি পরিষ্কার করে সাধারণ টেক্সটে রূপান্তর করে
- */
-function cleanText(str = '') {
+function normalizeUrl(rawUrl = '') {
+  try {
+    const u = new URL(rawUrl.trim());
+    ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid'].forEach((p) =>
+      u.searchParams.delete(p)
+    );
+    u.hash = '';
+    return u.toString().replace(/\/+$/, '').toLowerCase();
+  } catch {
+    return rawUrl.trim().toLowerCase();
+  }
+}
+
+function makeArticleKey(item) {
+  const guid = (item.guid || '').trim().toLowerCase();
+  const link = normalizeUrl(item.link || '');
+  const base = guid || link || `${item.title || ''}|${item.pubDate || ''}`;
+  return crypto.createHash('sha256').update(base).digest('hex');
+}
+
+function decodeEntities(str = '') {
   return str
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
+    .replace(/&#39;/g, "'")
     .trim();
 }
 
-/**
- * XML/RSS ব্লকের ভেতর থেকে নির্দিষ্ট ট্যাগের কনটেন্ট বের করে
- */
-function getTag(block, tag) {
-  const openMatch = block.match(new RegExp(`<${tag}(?:\\s|>)`, 'i'));
-  if (!openMatch) return '';
-  const start = block.indexOf('>', openMatch.index);
-  if (start === -1) return '';
-  const endTag = `</${tag}>`;
-  const end = block.toLowerCase().indexOf(endTag.toLowerCase(), start + 1);
-  if (end === -1) return '';
-  return block.slice(start + 1, end);
+function getTag(xml, tagName) {
+  const regex = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, 'i');
+  const match = xml.match(regex);
+  return match ? decodeEntities(match[1]) : '';
 }
 
-/**
- * RSS আইটেম থেকে ছবির URL বের করে
- */
-function extractImage(block) {
-  const media = block.match(/<(?:media:content|media:thumbnail)[^>]+url=["']([^"']+)["'][^>]*>/i);
-  if (media && !/medium=["']video/i.test(media[0])) {
-    return media[1].replace(/&amp;/g, '&');
+function extractImageFromXml(itemXml) {
+  const mediaMatch = itemXml.match(/<(?:media:content|media:thumbnail|enclosure)[^>]+url=["']([^"']+)["']/i);
+  if (mediaMatch) return mediaMatch[1];
+  const imgMatch = itemXml.match(/<img[^>]+src=["']([^"']+)["']/i);
+  return imgMatch ? imgMatch[1] : '';
+}
+
+function parseRssItems(xml, sourceName) {
+  const items = [];
+  const itemMatches = xml.match(/<item\b[\s\S]*?<\/item>/gi) || [];
+  for (const block of itemMatches) {
+    const title = getTag(block, 'title').replace(/<[^>]+>/g, '').trim();
+    const link = getTag(block, 'link').trim();
+    const guid = getTag(block, 'guid').trim();
+    const pubDate = getTag(block, 'pubDate').trim();
+    const encoded = getTag(block, 'content:encoded');
+    const desc = getTag(block, 'description');
+    const summaryText = (encoded || desc).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const image = extractImageFromXml(block);
+
+    if (title && link) {
+      items.push({ source: sourceName, title, link, guid, pubDate, summaryText, image });
+    }
   }
-  const enclosure = block.match(/<enclosure[^>]+url=["']([^"']+)["'][^>]*>/i);
-  if (enclosure && (/type=["']image\//i.test(enclosure[0]) || /\.(jpe?g|png|webp|gif)/i.test(enclosure[1]))) {
-    return enclosure[1].replace(/&amp;/g, '&');
-  }
-  const img = block.match(/<img[^>]+src=["']([^"']+)["']/i);
-  if (img) return img[1].replace(/&amp;/g, '&');
-  return '';
+  return items;
 }
 
-/**
- * সময়কে এশিয়া/ঢাকা (বাংলাদেশ) ফরম্যাটে রূপান্তর করে
- */
-function formatBdTime(dateStr) {
-  if (!dateStr) return '';
-  const d = new Date(dateStr);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleString('bn-BD', {
-    timeZone: 'Asia/Dhaka',
-    day: 'numeric',
-    month: 'short',
-    hour: '2-digit',
-    minute: '2-digit'
-  });
+async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+  const signal = options.signal || AbortSignal.timeout(timeoutMs);
+  return fetch(url, { ...options, signal });
 }
 
-/**
- * মূল সংবাদ লিংক থেকে প্যারাগ্রাফগুলো সংগ্রহ করার চেষ্টা করে
- */
-async function fetchFullArticle(url) {
+async function fetchFullArticle(url, fallbackText = '') {
   try {
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+    const res = await fetchWithTimeout(
+      url,
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; AmaderBatiaghataNewsBot/1.1)',
+          Accept: 'text/html,application/xhtml+xml',
+        },
       },
-      signal: AbortSignal.timeout(12000)
-    });
-    if (!res.ok) return '';
+      CONFIG.articleTimeoutMs
+    );
+    if (!res.ok) return fallbackText;
     const html = await res.text();
-    const paragraphs = [...html.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
-      .map(m => cleanText(m[1]))
-      .filter(p => p.length > 35 && !p.includes('©') && !p.includes('সর্বস্বত্ব'));
-    return paragraphs.slice(0, 18).join('\n\n');
-  } catch {
-    return '';
-  }
-}
+    const paragraphs = [...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
+      .map((m) => decodeEntities(m[1]).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+      .filter((p) => p.length > 45);
 
-/**
- * Gemini API দিয়ে খবরটি সর্বোচ্চ ৫০০ শব্দের মধ্যে বিস্তারিত রিরাইট করে
- */
-async function rewriteWithGemini(title, rawContent) {
-  if (!GEMINI_API_KEY || !rawContent) {
-    return rawContent;
-  }
-
-  const prompt = `আপনি একজন দক্ষ বাংলা সংবাদ সম্পাদক। নিচের খবরটি সহজ, তথ্যবহুল ও সাবলীল বাংলায় বিস্তারিতভাবে রিরাইট করুন।
-শর্তাবলি:
-১. সর্বোচ্চ ৫০০ শব্দের মধ্যে রাখুন (মূল তথ্যের বাইরে কিছু কল্পনা করবেন না)।
-২. কয়েকটি ছোট প্যারাগ্রাফে ভাগ করুন যেন ফেসবুকে পড়তে সুবিধা হয়।
-৩. কোনো ভূমিকা, আলাদা শিরোনাম বা হ্যাশট্যাগ দেবেন না।
-
-শিরোনাম: ${title}
-মূল খবর: ${rawContent.slice(0, 6000)}`;
-
-  const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
-
-  for (const model of models) {
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.4,
-            maxOutputTokens: 1200
-          }
-        }),
-        signal: AbortSignal.timeout(25000)
-      });
-
-      if (res.status === 404) {
-        continue;
-      }
-
-      if (!res.ok) {
-        console.warn(`Gemini API error (${model}): ${res.status}`);
-        return rawContent;
-      }
-
-      const data = await res.json();
-      const rewritten = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-      if (rewritten) return rewritten;
-    } catch (err) {
-      console.warn(`Gemini rewrite failed (${model}):`, err.message);
-    }
-  }
-
-  return rawContent;
-}
-
-/**
- * একটি RSS ফিড থেকে নতুন আইটেমগুলো সংগ্রহ করে
- */
-async function fetchFeed(feed, seenLinks) {
-  try {
-    const res = await fetch(feed.url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; BotiaghataNewsBot/1.0)',
-        'Accept': 'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8'
-      },
-      signal: AbortSignal.timeout(15000)
-    });
-
-    if (!res.ok) return [];
-    const xml = await res.text();
-    const blocks = xml.match(/<(?:item|entry)\b[\s\S]*?<\/(?:item|entry)>/gi) || [];
-    const items = [];
-
-    let rewriteCount = 0;
-
-    for (const block of blocks.slice(0, 20)) {
-      const title = cleanText(getTag(block, 'title'));
-      let link = cleanText(getTag(block, 'link'));
-      if (!link) {
-        const atomLink = block.match(/<link[^>]+href=["']([^"']+)["']/i);
-        if (atomLink) link = atomLink[1].trim();
-      }
-
-      if (!title || !link || seenLinks.has(link)) continue;
-
-      let description = cleanText(
-        getTag(block, 'content:encoded') || getTag(block, 'description') || getTag(block, 'summary')
-      );
-
-      const fullText = await fetchFullArticle(link);
-      if (fullText && fullText.length > description.length) {
-        description = fullText;
-      }
-
-      // প্রতি রানে সর্বোচ্চ ১০টি নতুন খবর Gemini দিয়ে রিরাইট করা হবে
-      if (GEMINI_API_KEY && description.length > 30 && rewriteCount < 10) {
-        description = await rewriteWithGemini(title, description);
-        rewriteCount++;
-      }
-
-      const pubDate = cleanText(getTag(block, 'pubDate') || getTag(block, 'updated'));
-      const image = extractImage(block);
-
-      seenLinks.add(link);
-      items.push({
-        title,
-        description,
-        source: feed.name,
-        time: formatBdTime(pubDate),
-        timestamp: pubDate ? (Date.parse(pubDate) || Date.now()) : Date.now(),
-        image,
-        link
-      });
-    }
-    return items;
+    const combined = paragraphs.slice(0, 12).join('\n\n');
+    return combined.length > fallbackText.length ? combined : fallbackText;
   } catch (err) {
-    console.error(`Error fetching ${feed.name}:`, err.message);
-    return [];
+    console.warn(`⚠️ Article fetch fallback (${url}): ${err.name || err.message}`);
+    return fallbackText;
   }
 }
 
-/**
- * মূল ফাংশন: news.json লোড, মার্জ ও সেভ করে
- */
+function limitWords(text = '', maxWords = CONFIG.maxWords) {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return text.trim();
+  return `${words.slice(0, maxWords).join(' ')}…`;
+}
+
+async function callGeminiWithRetry(prompt, apiKey) {
+  for (const model of CONFIG.geminiModels) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+
+    for (let attempt = 1; attempt <= CONFIG.maxRetriesPerModel; attempt++) {
+      try {
+        const res = await fetchWithTimeout(
+          endpoint,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+            }),
+          },
+          CONFIG.geminiTimeoutMs
+        );
+
+        if (res.status === 404) {
+          console.warn(`⚠️ Model ${model} returned 404; trying next fallback model.`);
+          break;
+        }
+
+        if (res.status === 429 || res.status >= 500) {
+          const retryAfterHeader = Number(res.headers.get('retry-after'));
+          const backoff = Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
+            ? retryAfterHeader * 1000
+            : CONFIG.baseRetryDelayMs * 2 ** (attempt - 1) + Math.floor(Math.random() * 800);
+
+          console.warn(`⏳ Gemini ${res.status} on ${model} (attempt ${attempt}/${CONFIG.maxRetriesPerModel}). Waiting ${backoff}ms...`);
+          await sleep(backoff);
+          continue;
+        }
+
+        if (!res.ok) {
+          const errBody = await res.text();
+          throw new Error(`Gemini ${model} HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+        }
+
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
+        if (!text) throw new Error(`Empty response from ${model}`);
+        return { text, model };
+      } catch (err) {
+        const isLast = attempt === CONFIG.maxRetriesPerModel;
+        console.warn(`⚠️ ${model} attempt ${attempt} failed: ${err.message}`);
+        if (!isLast) {
+          await sleep(CONFIG.baseRetryDelayMs * attempt);
+        }
+      }
+    }
+  }
+  throw new Error('All Gemini fallback models failed.');
+}
+
+async function rewriteNews(article, apiKey) {
+  const prompt = [
+    'নিচের সংবাদটি সহজ, নির্ভুল ও নিরপেক্ষ বাংলায় পুনর্লিখন করো।',
+    'নিয়ম:',
+    '- কোনো ভূমিকা, মন্তব্য বা হ্যাশট্যাগ দেবে না।',
+    '- ফেসবুকে পড়ার উপযোগী ছোট ছোট প্যারাগ্রাফে সাজাও।',
+    `- সর্বোচ্চ ${CONFIG.maxWords} শব্দের মধ্যে রাখো।`,
+    `শিরোনাম: ${article.title}`,
+    `মূল তথ্য: ${article.body.slice(0, 4500)}`,
+  ].join('\n');
+
+  const { text, model } = await callGeminiWithRetry(prompt, apiKey);
+  return { rewritten: limitWords(text, CONFIG.maxWords), model };
+}
+
+async function readJsonSafe(filePath, fallback) {
+  try {
+    const raw = await fs.readFile(filePath, 'utf8');
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function formatDhakaTime(dateInput) {
+  const d = dateInput ? new Date(dateInput) : new Date();
+  const valid = Number.isNaN(d.getTime()) ? new Date() : d;
+  return new Intl.DateTimeFormat('bn-BD', {
+    timeZone: CONFIG.timezone,
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(valid);
+}
+
 async function main() {
-  let existing = [];
-  if (fs.existsSync(OUTPUT_FILE)) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error('Missing GEMINI_API_KEY environment variable.');
+  }
+
+  const existingNews = await readJsonSafe(NEWS_FILE, []);
+  const seenData = await readJsonSafe(SEEN_FILE, []);
+
+  const seenSet = new Set(Array.isArray(seenData) ? seenData : []);
+  for (const n of existingNews) {
+    if (n.id) seenSet.add(n.id);
+    if (n.link) seenSet.add(crypto.createHash('sha256').update(normalizeUrl(n.link)).digest('hex'));
+  }
+
+  const candidates = [];
+  for (const feed of FEEDS) {
     try {
-      existing = JSON.parse(fs.readFileSync(OUTPUT_FILE, 'utf8'));
-    } catch {
-      existing = [];
+      const res = await fetchWithTimeout(feed.url, {}, CONFIG.feedTimeoutMs);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const xml = await res.text();
+      const parsed = parseRssItems(xml, feed.name);
+      candidates.push(...parsed);
+    } catch (err) {
+      console.warn(`⚠️ Feed error (${feed.name}): ${err.message}`);
     }
   }
 
-  const seenLinks = new Set(existing.map(item => item.link));
+  const batchKeys = new Set();
   const freshItems = [];
-
-  for (const feed of FEEDS) {
-    const items = await fetchFeed(feed, seenLinks);
-    freshItems.push(...items);
+  for (const item of candidates) {
+    const id = makeArticleKey(item);
+    const linkHash = crypto.createHash('sha256').update(normalizeUrl(item.link)).digest('hex');
+    if (seenSet.has(id) || seenSet.has(linkHash) || batchKeys.has(id) || batchKeys.has(linkHash)) {
+      continue;
+    }
+    batchKeys.add(id);
+    freshItems.push({ ...item, id, linkHash });
+    if (freshItems.length >= CONFIG.maxArticlesPerRun) break;
   }
 
-  if (freshItems.length === 0) {
-    console.log('No new items found.');
-    return;
+  const newlyProcessed = [];
+  for (let i = 0; i < freshItems.length; i++) {
+    const item = freshItems[i];
+    const body = await fetchFullArticle(item.link, item.summaryText);
+    if (!body) {
+      seenSet.add(item.id);
+      seenSet.add(item.linkHash);
+      continue;
+    }
+
+    try {
+      const { rewritten, model } = await rewriteNews({ ...item, body }, apiKey);
+      newlyProcessed.push({
+        id: item.id,
+        title: item.title,
+        content: rewritten,
+        source: item.source,
+        link: item.link,
+        image: item.image,
+        publishedAt: formatDhakaTime(item.pubDate),
+        modelUsed: model,
+      });
+      seenSet.add(item.id);
+      seenSet.add(item.linkHash);
+      console.log(`✅ Rewritten [${model}]: ${item.title}`);
+    } catch (err) {
+      console.error(`❌ Failed rewriting (${item.title}): ${err.message}`);
+    }
+
+    if (i < freshItems.length - 1) {
+      await sleep(CONFIG.delayBetweenArticlesMs);
+    }
   }
 
-  const merged = [...freshItems, ...existing]
-    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
-    .slice(0, MAX_ITEMS);
+  const mergedNews = [...newlyProcessed, ...existingNews].slice(0, CONFIG.maxStoredNews);
+  const updatedSeen = [...seenSet].slice(-CONFIG.maxSeenHashes);
 
-  fs.writeFileSync(OUTPUT_FILE, JSON.stringify(merged, null, 2), 'utf8');
-  console.log(`Updated ${OUTPUT_FILE} with ${freshItems.length} new items.`);
+  await fs.writeFile(NEWS_FILE, JSON.stringify(mergedNews, null, 2), 'utf8');
+  await fs.writeFile(SEEN_FILE, JSON.stringify(updatedSeen, null, 2), 'utf8');
+
+  console.log(`Done. Added ${newlyProcessed.length} new items. Total stored: ${mergedNews.length}`);
 }
 
-main().catch(err => {
+main().catch((err) => {
   console.error('Fatal error:', err);
   process.exit(1);
 });
