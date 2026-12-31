@@ -93,33 +93,42 @@ async function rewriteWithGemini(title, rawContent) {
 শিরোনাম: ${title}
 মূল খবর: ${rawContent.slice(0, 2000)}`;
 
-  try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_API_KEY}`;
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.4,
-          maxOutputTokens: 300
-        }
-      }),
-      signal: AbortSignal.timeout(15000)
-    });
+  const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
 
-    if (!res.ok) {
-      console.warn(`Gemini API error: ${res.status}`);
-      return rawContent;
+  for (const model of models) {
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${GEMINI_API_KEY}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.4,
+            maxOutputTokens: 300
+          }
+        }),
+        signal: AbortSignal.timeout(15000)
+      });
+
+      if (res.status === 404) {
+        continue;
+      }
+
+      if (!res.ok) {
+        console.warn(`Gemini API error (${model}): ${res.status}`);
+        return rawContent;
+      }
+
+      const data = await res.json();
+      const rewritten = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (rewritten) return rewritten;
+    } catch (err) {
+      console.warn(`Gemini rewrite failed (${model}):`, err.message);
     }
-
-    const data = await res.json();
-    const rewritten = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    return rewritten || rawContent;
-  } catch (err) {
-    console.warn('Gemini rewrite failed, using original text:', err.message);
-    return rawContent;
   }
+
+  return rawContent;
 }
 
 async function fetchFeed(feed, seenLinks) {
