@@ -5,7 +5,7 @@ const FEEDS = [
 ];
 
 const OUTPUT_FILE = 'news.json';
-const MAX_ITEMS = 150;
+const MAX_ITEMS = 60;
 
 function cleanText(str = '') {
   return str
@@ -53,6 +53,26 @@ function formatBdTime(dateStr) {
   });
 }
 
+// মূল লিংক থেকে বিস্তারিত খবর সংগ্রহ করার ফাংশন
+async function fetchFullArticle(url) {
+  try {
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+      },
+      signal: AbortSignal.timeout(10000)
+    });
+    if (!res.ok) return '';
+    const html = await res.text();
+    const paragraphs = [...html.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
+      .map(m => cleanText(m[1]))
+      .filter(p => p.length > 40 && !p.includes('©') && !p.includes('সর্বস্বত্ব'));
+    return paragraphs.slice(0, 4).join('\n\n'); // প্রথম ৪টি প্যারাগ্রাফ
+  } catch {
+    return '';
+  }
+}
+
 async function fetchFeed(feed) {
   try {
     const res = await fetch(feed.url, {
@@ -68,7 +88,7 @@ async function fetchFeed(feed) {
     const blocks = xml.match(/<(?:item|entry)\b[\s\S]*?<\/(?:item|entry)>/gi) || [];
     const items = [];
 
-    for (const block of blocks) {
+    for (const block of blocks.slice(0, 20)) {
       const title = cleanText(getTag(block, 'title'));
       let link = cleanText(getTag(block, 'link'));
       if (!link) {
@@ -76,10 +96,14 @@ async function fetchFeed(feed) {
         if (atomLink) link = atomLink[1].trim();
       }
 
-      // বিস্তারিত বা সারসংক্ষেপ বের করা
-      const description = cleanText(
+      let description = cleanText(
         getTag(block, 'content:encoded') || getTag(block, 'description') || getTag(block, 'summary')
       );
+
+      // যদি RSS-এ বিস্তারিত না থাকে, তবে মূল লিংক থেকে সংগ্রহ করবে
+      if (description.length < 60 && link) {
+        description = await fetchFullArticle(link);
+      }
 
       const pubDate = cleanText(getTag(block, 'pubDate') || getTag(block, 'updated'));
       const image = extractImage(block);
@@ -103,27 +127,15 @@ async function fetchFeed(feed) {
 }
 
 async function main() {
-  let existing = [];
-  if (fs.existsSync(OUTPUT_FILE)) {
-    try { existing = JSON.parse(fs.readFileSync(OUTPUT_FILE, 'utf8')); } catch {}
-  }
-
-  const seenLinks = new Set(existing.map(item => item.link));
   const freshItems = [];
-
   for (const feed of FEEDS) {
     const items = await fetchFeed(feed);
-    for (const item of items) {
-      if (!seenLinks.has(item.link)) {
-        seenLinks.add(item.link);
-        freshItems.push(item);
-      }
-    }
+    freshItems.push(...items);
   }
 
   if (freshItems.length === 0) return;
 
-  const merged = [...freshItems, ...existing]
+  const merged = freshItems
     .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
     .slice(0, MAX_ITEMS);
 
