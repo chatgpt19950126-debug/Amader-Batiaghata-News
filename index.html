@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>আমাদের বটিয়াঘাটা নিউজ — পোস্ট কিউ</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #f0f2f5;
+      margin: 0;
+      padding: 15px;
+      color: #1c1e21;
+    }
+    .header {
+      text-align: center;
+      background: #1877f2;
+      color: #fff;
+      padding: 12px;
+      border-radius: 10px;
+      margin-bottom: 15px;
+    }
+    .header h2 { margin: 0; font-size: 20px; }
+    .header p { margin: 5px 0 0; font-size: 13px; opacity: 0.9; }
+    .card {
+      background: #fff;
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 12px;
+      box-shadow: 0 2px 5px rgba(0,0,0,0.08);
+    }
+    .card img {
+      width: 100%;
+      max-height: 220px;
+      object-fit: cover;
+      border-radius: 8px;
+      margin-bottom: 10px;
+    }
+    .title {
+      font-size: 16px;
+      font-weight: bold;
+      margin: 0 0 6px;
+      line-height: 1.4;
+    }
+    .meta {
+      font-size: 12px;
+      color: #65676b;
+      margin-bottom: 10px;
+    }
+    .btn-row {
+      display: flex;
+      gap: 8px;
+    }
+    button, .link-btn {
+      flex: 1;
+      border: none;
+      padding: 10px;
+      border-radius: 6px;
+      font-size: 14px;
+      font-weight: bold;
+      cursor: pointer;
+      text-align: center;
+      text-decoration: none;
+    }
+    .cut-btn {
+      background: #1877f2;
+      color: #fff;
+    }
+    .skip-btn {
+      background: #e4e6eb;
+      color: #050505;
+      flex: 0.5;
+    }
+    .empty {
+      text-align: center;
+      padding: 40px 15px;
+      color: #65676b;
+      font-size: 16px;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="header">
+    <h2>আমাদের বটিয়াঘাটা নিউজ</h2>
+    <p id="count">লোড হচ্ছে...</p>
+  </div>
+
+  <div id="news-container"></div>
+
+  <script>
+    const STORAGE_KEY = 'botiaghata_cut_news_links';
+
+    function getCutLinks() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+      } catch {
+        return [];
+      }
+    }
+
+    function markAsCut(link) {
+      const cutLinks = getCutLinks();
+      if (!cutLinks.includes(link)) {
+        cutLinks.push(link);
+        // শেষের ৫০০টি লিংক মনে রাখবে যাতে ব্রাউজার ভারী না হয়
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(cutLinks.slice(-500)));
+      }
+    }
+
+    function cutAndCopy(btn, item) {
+      const text = `${item.title}\n\nসূত্র: ${item.source || 'সংবাদ'}\nবিস্তারিত: ${item.link}`;
+
+      navigator.clipboard.writeText(text).then(() => {
+        markAsCut(item.link);
+        btn.closest('.card').remove();
+        updateCount();
+      }).catch(() => {
+        // ফোনের পুরোনো ব্রাউজারের জন্য ব্যাকআপ
+        const temp = document.createElement('textarea');
+        temp.value = text;
+        document.body.appendChild(temp);
+        temp.select();
+        document.execCommand('copy');
+        document.body.removeChild(temp);
+
+        markAsCut(item.link);
+        btn.closest('.card').remove();
+        updateCount();
+      });
+    }
+
+    function skipNews(btn, link) {
+      markAsCut(link);
+      btn.closest('.card').remove();
+      updateCount();
+    }
+
+    function updateCount() {
+      const remaining = document.querySelectorAll('.card').length;
+      const countEl = document.getElementById('count');
+      const container = document.getElementById('news-container');
+      countEl.textContent = `পোস্টের জন্য বাকি আছে: ${remaining} টি খবর`;
+      if (remaining === 0) {
+        container.innerHTML = '<div class="empty">🎉 সব খবর পোস্ট করা শেষ! নতুন খবর এলে এখানে দেখাবে।</div>';
+      }
+    }
+
+    async function loadNews() {
+      const container = document.getElementById('news-container');
+      try {
+        // ক্যাশ এড়াতে ?t=... ব্যবহার করা হয়েছে
+        const res = await fetch(`./news.json?t=${Date.now()}`);
+        const allNews = await res.json();
+        const cutLinks = getCutLinks();
+
+        const pendingNews = allNews.filter(item => !cutLinks.includes(item.link));
+
+        container.innerHTML = '';
+        pendingNews.forEach(item => {
+          const card = document.createElement('div');
+          card.className = 'card';
+
+          const imgHtml = item.image
+            ? `<img src="${item.image}" alt="ছবি" onerror="this.style.display='none'">`
+            : '';
+
+          card.innerHTML = `
+            ${imgHtml}
+            <div class="title">${item.title}</div>
+            <div class="meta">সূত্র: ${item.source || 'অজানা'} ${item.time ? '• ' + item.time : ''}</div>
+            <div class="btn-row">
+              <button class="cut-btn">✂️ কাট করুন (কপি ও সরান)</button>
+              <button class="skip-btn">বাদ দিন</button>
+            </div>
+          `;
+
+          card.querySelector('.cut-btn').addEventListener('click', function () {
+            cutAndCopy(this, item);
+          });
+          card.querySelector('.skip-btn').addEventListener('click', function () {
+            skipNews(this, item.link);
+          });
+
+          container.appendChild(card);
+        });
+
+        updateCount();
+      } catch (err) {
+        container.innerHTML = '<div class="empty">news.json ফাইলটি এখনো পাওয়া যায়নি বা লোড করা যাচ্ছে না।</div>';
+        document.getElementById('count').textContent = 'ডেটা নেই';
+      }
+    }
+
+    loadNews();
+  </script>
+</body>
+</html>
