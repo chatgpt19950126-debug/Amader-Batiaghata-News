@@ -31,11 +31,26 @@
       margin-bottom: 14px;
       box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
     }
-    .card img {
+    .img-wrap {
+      position: relative;
+      margin-bottom: 10px;
+    }
+    .img-wrap img {
       width: 100%;
       border-radius: 8px;
       display: block;
-      margin-bottom: 10px;
+    }
+    .source-badge {
+      position: absolute;
+      bottom: 8px;
+      left: 8px;
+      background: rgba(0, 0, 0, 0.72);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 6px;
+      backdrop-filter: blur(2px);
     }
     .card h2 {
       font-size: 18px;
@@ -50,7 +65,7 @@
     .desc {
       font-size: 14px;
       color: #333;
-      line-height: 1.6;
+      line-height: 1.65;
       margin-bottom: 12px;
       white-space: pre-line;
     }
@@ -71,7 +86,7 @@
       padding: 10px 8px;
       border: none;
       border-radius: 8px;
-      font-size: 14px;
+      font-size: 13.5px;
       font-weight: 600;
       cursor: pointer;
       text-align: center;
@@ -79,6 +94,7 @@
       box-sizing: border-box;
     }
     .btn-cut { background: #0d6efd; color: #fff; }
+    .btn-text { background: #0dcaf0; color: #000; }
     .btn-dl { background: #198754; color: #fff; }
     .btn-read { background: #ffc107; color: #000; }
     .btn-skip { background: #e4e6eb; color: #1c1e21; }
@@ -110,7 +126,7 @@
 
   <script>
     const HIDDEN_KEY = 'hidden_news_links';
-    const MAX_DESC_LENGTH = 500; // ফেসবুক লাইটের জন্য সর্বোচ্চ অক্ষর সীমা
+    const MAX_WORDS = 700;
     let allNews = [];
 
     function showToast(msg) {
@@ -120,23 +136,13 @@
       setTimeout(() => toast.classList.remove('show'), 2500);
     }
 
-    function getShortText(text = '', limit = MAX_DESC_LENGTH) {
+    function limitWords(text = '', maxWords = MAX_WORDS) {
       const clean = text.trim();
-      if (clean.length <= limit) return clean;
-      // শব্দের মাঝখানে না কেটে পূর্ণ বাক্য (।) বা শেষ স্পেসের পর কাটার চেষ্টা করবে
-      const sliced = clean.slice(0, limit);
-      const lastDanda = sliced.lastIndexOf('।');
-      if (lastDanda > limit * 0.5) {
-        return sliced.slice(0, lastDanda + 1).trim();
-      }
-      const lastSpace = sliced.lastIndexOf(' ');
-      if (lastSpace > 0) {
-        return sliced.slice(0, lastSpace).trim() + '...';
-      }
-      return sliced + '...';
+      const words = clean.split(/\s+/).filter(Boolean);
+      if (words.length <= maxWords) return clean;
+      return words.slice(0, maxWords).join(' ') + '...';
     }
 
-    // খবরের বিষয়বস্তু অনুযায়ী স্বয়ংক্রিয় হ্যাশট্যাগ তৈরির ফাংশন
     function generateHashtags(item) {
       const content = `${item.title || ''} ${item.description || ''}`;
       const tags = new Set(['#আমাদের_বটিয়াঘাটা_নিউজ', '#বাংলাদেশ', '#সর্বশেষ_সংবাদ']);
@@ -186,28 +192,69 @@
       render();
     }
 
-    async function downloadImage(url, title) {
+    async function downloadImageWithSource(url, title, source) {
       try {
         const res = await fetch(url);
         const blob = await res.blob();
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = (title.slice(0, 20).replace(/\s+/g, '_') || 'news') + '.jpg';
-        a.click();
-        URL.revokeObjectURL(a.href);
-        showToast('ছবি ডাউনলোড হচ্ছে...');
+        const img = await createImageBitmap(blob);
+
+        const canvas = document.createElement('canvas');
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+
+        const label = `সূত্র: ${source || 'সংবাদ'}`;
+        const fontSize = Math.max(18, Math.round(canvas.width * 0.032));
+        ctx.font = `bold ${fontSize}px system-ui, sans-serif`;
+        const paddingX = Math.round(fontSize * 0.7);
+        const paddingY = Math.round(fontSize * 0.45);
+        const textWidth = ctx.measureText(label).width;
+        const boxW = textWidth + paddingX * 2;
+        const boxH = fontSize + paddingY * 2;
+        const boxX = 16;
+        const boxY = canvas.height - boxH - 16;
+
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+        ctx.beginPath();
+        ctx.roundRect(boxX, boxY, boxW, boxH, 8);
+        ctx.fill();
+
+        ctx.fillStyle = '#ffffff';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, boxX + paddingX, boxY + boxH / 2);
+
+        canvas.toBlob(outBlob => {
+          if (!outBlob) return;
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(outBlob);
+          a.download = (title.slice(0, 20).replace(/\s+/g, '_') || 'news') + '.jpg';
+          a.click();
+          URL.revokeObjectURL(a.href);
+          showToast('সূত্রসহ ছবি ডাউনলোড হচ্ছে...');
+        }, 'image/jpeg', 0.92);
       } catch {
         window.open(url, '_blank');
-        showToast('নতুন ট্যাবে খোলা হয়েছে, চেপে ধরে সেভ করুন।');
+        showToast('CORS সীমাবদ্ধতায় মূল ছবি খুলেছে, চেপে ধরে সেভ করুন।');
       }
     }
 
-    function copyAndHide(item) {
-      const shortDesc = getShortText(item.description || '');
-      const hashtags = generateHashtags(item);
-      const text = `${item.title}\n\n${shortDesc}\n\nসূত্র: ${item.source}\nবিস্তারিত: ${item.link}\n\n${hashtags}`;
+    function copyOnlyText(item) {
+      const bodyText = limitWords(item.description || '');
+      const text = `${item.title}\n\n${bodyText}`;
       navigator.clipboard.writeText(text).then(() => {
-        showToast('হ্যাশট্যাগসহ পোস্ট কপি হয়েছে ও সরানো হলো!');
+        showToast('শুধু লেখা কপি হয়েছে!');
+      }).catch(() => {
+        showToast('কপি করা যায়নি, আবার চেষ্টা করুন।');
+      });
+    }
+
+    function copyAndHide(item) {
+      const bodyText = limitWords(item.description || '');
+      const hashtags = generateHashtags(item);
+      const text = `${item.title}\n\n${bodyText}\n\nসূত্র: ${item.source}\nবিস্তারিত: ${item.link}\n\n${hashtags}`;
+      navigator.clipboard.writeText(text).then(() => {
+        showToast('সম্পূর্ণ পোস্ট কপি হয়েছে ও সরানো হলো!');
         hideLink(item.link);
       }).catch(() => {
         showToast('কপি করা যায়নি, আবার চেষ্টা করুন।');
@@ -227,28 +274,35 @@
 
       list.innerHTML = '';
       visible.forEach(item => {
-        const shortDesc = getShortText(item.description || '', 300);
+        const bodyText = limitWords(item.description || '');
         const hashtags = generateHashtags(item);
         const card = document.createElement('div');
         card.className = 'card';
         card.innerHTML = `
-          ${item.image ? `<img src="${item.image}" alt="" />` : ''}
+          ${item.image ? `
+            <div class="img-wrap">
+              <img src="${item.image}" alt="" />
+              <div class="source-badge">সূত্র: ${item.source || 'সংবাদ'}</div>
+            </div>
+          ` : ''}
           <h2>${item.title}</h2>
           <div class="meta">সূত্র: ${item.source} • ${item.time || ''}</div>
-          ${shortDesc ? `<div class="desc">${shortDesc}</div>` : ''}
+          ${bodyText ? `<div class="desc">${bodyText}</div>` : ''}
           <div class="tags">${hashtags}</div>
           <div class="btn-row">
             <button class="btn-cut">✂️ কাট করুন</button>
-            ${item.image ? `<button class="btn-dl">📥 ছবি সেভ</button>` : ''}
+            <button class="btn-text">📝 শুধু লেখা</button>
           </div>
           <div class="btn-row" style="margin-top:8px;">
+            ${item.image ? `<button class="btn-dl">📥 ছবি সেভ</button>` : ''}
             <a class="btn btn-read" href="${item.link}" target="_blank">🔗 মূল খবর</a>
             <button class="btn-skip">বাদ দিন</button>
           </div>
         `;
         card.querySelector('.btn-cut').onclick = () => copyAndHide(item);
+        card.querySelector('.btn-text').onclick = () => copyOnlyText(item);
         const dlBtn = card.querySelector('.btn-dl');
-        if (dlBtn) dlBtn.onclick = () => downloadImage(item.image, item.title);
+        if (dlBtn) dlBtn.onclick = () => downloadImageWithSource(item.image, item.title, item.source);
         card.querySelector('.btn-skip').onclick = () => hideLink(item.link);
         list.appendChild(card);
       });
