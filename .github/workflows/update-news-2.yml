@@ -1,29 +1,35 @@
 name: Update News Feed
-​on:
-schedule:
-# প্রতি ৩০ মিনিট পরপর অটোমেটিক খবর আপডেট করবে
-- cron: '*/30 * * * *'
-workflow_dispatch: # ম্যানুয়ালি রান করার জন্য বাটন
-​permissions:
-contents: write
-​jobs:
-update:
-runs-on: ubuntu-latest
-​steps:
-- name: Checkout repository
-uses: actions/checkout@v4
-​- name: Setup Node.js
-uses: actions/setup-node@v4
-with:
-node-version: '20'
-​- name: Fetch RSS and update news.json
-env:
-GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-run: node rss-to-json.js
-​- name: Commit and push updated news.json
-run: |
-git config --local user.email "github-actions[bot]@users.noreply.github.com"
-git config --local user.name "github-actions[bot]"
-git add news.json
-git diff --staged --quiet || git commit -m "Auto update news.json with Gemini rewrite"
-git push
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Fetch RSS and update news.json
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: node rss-to-json.js
+
+      - name: Commit and push updated news.json
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add news.json
+          git diff --staged --quiet || git commit -m "Auto update news.json with Gemini rewrite"
+          git push
