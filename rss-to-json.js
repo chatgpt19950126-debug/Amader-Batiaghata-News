@@ -1,6 +1,6 @@
+```javascript
 const fs = require('fs');
 
-// এখানে আপনার পছন্দের RSS ফিডগুলো যোগ করতে পারেন
 const FEEDS = [
   { name: 'প্রথম আলো', url: 'https://www.prothomalo.com/feed/' }
 ];
@@ -9,9 +9,6 @@ const OUTPUT_FILE = 'news.json';
 const MAX_ITEMS = 60;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY || '';
 
-/**
- * HTML ট্যাগ ও স্পেশাল ক্যারেক্টার পরিষ্কার করার ফাংশন
- */
 function cleanText(str = '') {
   return str
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
@@ -58,40 +55,38 @@ function formatBdTime(dateStr) {
   });
 }
 
-/**
- * মূল লিংক থেকে বিস্তারিত খবরের প্যারাগ্রাফ সংগ্রহ করার ফাংশন
- */
 async function fetchFullArticle(url) {
   try {
     const res = await fetch(url, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
       },
-      signal: AbortSignal.timeout(10000)
+      signal: AbortSignal.timeout(12000)
     });
     if (!res.ok) return '';
     const html = await res.text();
     const paragraphs = [...html.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)]
       .map(m => cleanText(m[1]))
-      .filter(p => p.length > 40 && !p.includes('©') && !p.includes('সর্বস্বত্ব'));
-    return paragraphs.slice(0, 6).join('\n\n');
+      .filter(p => p.length > 35 && !p.includes('©') && !p.includes('সর্বস্বত্ব'));
+    return paragraphs.slice(0, 18).join('\n\n');
   } catch {
     return '';
   }
 }
 
-/**
- * Gemini AI ব্যবহার করে খবরটিকে ফেসবুক পোস্টের উপযোগী করে রিরাইট করার ফাংশন
- */
 async function rewriteWithGemini(title, rawContent) {
   if (!GEMINI_API_KEY || !rawContent) {
     return rawContent;
   }
 
-  const prompt = `আপনি একজন দক্ষ বাংলা সংবাদ সম্পাদক। নিচের খবরটি ফেসবুক লাইট পেজের পোস্টের জন্য সহজ, সুন্দর ও সাবলীল বাংলায় সর্বোচ্চ ৩ থেকে ৪টি পূর্ণ বাক্যে (প্রায় ৪৫-৬৫ শব্দের মধ্যে) রিরাইট করুন। কোনো অতিরিক্ত ভূমিকা, শিরোনাম বা হ্যাশট্যাগ দেবেন না—শুধুমাত্র মূল সংক্ষিপ্ত খবরটি লিখবেন এবং প্রতিটি বাক্য যেন সুন্দরভাবে শেষ হয়।
+  const prompt = `আপনি একজন দক্ষ বাংলা সংবাদ সম্পাদক। নিচের খবরটি সহজ, তথ্যবহুল ও সাবলীল বাংলায় বিস্তারিতভাবে রিরাইট করুন।
+শর্তাবলি:
+১. সর্বোচ্চ ৭০০ শব্দের মধ্যে রাখুন (মূল তথ্যের বাইরে কিছু কল্পনা করবেন না)।
+২. কয়েকটি ছোট প্যারাগ্রাফে ভাগ করুন যেন ফেসবুকে পড়তে সুবিধা হয়।
+৩. কোনো ভূমিকা, আলাদা শিরোনাম বা হ্যাশট্যাগ দেবেন না।
 
 শিরোনাম: ${title}
-মূল খবর: ${rawContent.slice(0, 2000)}`;
+মূল খবর: ${rawContent.slice(0, 6000)}`;
 
   const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
 
@@ -105,10 +100,10 @@ async function rewriteWithGemini(title, rawContent) {
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: {
             temperature: 0.4,
-            maxOutputTokens: 300
+            maxOutputTokens: 1600
           }
         }),
-        signal: AbortSignal.timeout(15000)
+        signal: AbortSignal.timeout(25000)
       });
 
       if (res.status === 404) {
@@ -146,7 +141,6 @@ async function fetchFeed(feed, seenLinks) {
     const blocks = xml.match(/<(?:item|entry)\b[\s\S]*?<\/(?:item|entry)>/gi) || [];
     const items = [];
 
-    // একবারে সর্বোচ্চ ১০টি নতুন খবর Gemini দিয়ে রিরাইট করবে (দ্রুত রান ও কোটা বাঁচাতে)
     let rewriteCount = 0;
 
     for (const block of blocks.slice(0, 20)) {
@@ -163,13 +157,11 @@ async function fetchFeed(feed, seenLinks) {
         getTag(block, 'content:encoded') || getTag(block, 'description') || getTag(block, 'summary')
       );
 
-      // যদি RSS-এ বিস্তারিত না থাকে, তবে মূল লিংক থেকে সংগ্রহ করবে
-      if (description.length < 80) {
-        const fullText = await fetchFullArticle(link);
-        if (fullText) description = fullText;
+      const fullText = await fetchFullArticle(link);
+      if (fullText && fullText.length > description.length) {
+        description = fullText;
       }
 
-      // Gemini API Key থাকলে এবং সীমার মধ্যে থাকলে রিরাইট করবে
       if (GEMINI_API_KEY && description.length > 30 && rewriteCount < 10) {
         description = await rewriteWithGemini(title, description);
         rewriteCount++;
@@ -228,3 +220,4 @@ async function main() {
 }
 
 main();
+```
