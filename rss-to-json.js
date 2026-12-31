@@ -9,14 +9,14 @@ const CONFIG = {
   maxArticlesPerRun: 10,
   maxStoredNews: 60,
   maxSeenHashes: 1500,
-  articleTimeoutMs: 12000,
+  maxWords: 500,
+  timezone: 'Asia/Dhaka',
   feedTimeoutMs: 15000,
+  articleTimeoutMs: 12000,
   geminiTimeoutMs: 25000,
   delayBetweenArticlesMs: 4500,
   maxRetriesPerModel: 3,
   baseRetryDelayMs: 2500,
-  maxWords: 500,
-  timezone: 'Asia/Dhaka',
   geminiModels: [
     process.env.GEMINI_MODEL,
     'gemini-3.5-flash-lite',
@@ -31,28 +31,25 @@ const FEEDS = [
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function sha256(value = '') {
+  return crypto.createHash('sha256').update(String(value)).digest('hex');
+}
+
 function normalizeUrl(rawUrl = '') {
   try {
-    const u = new URL(rawUrl.trim());
-    ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid'].forEach((p) =>
-      u.searchParams.delete(p)
+    const parsed = new URL(rawUrl.trim());
+    ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'fbclid', 'gclid'].forEach(
+      (param) => parsed.searchParams.delete(param)
     );
-    u.hash = '';
-    return u.toString().replace(/\/+$/, '').toLowerCase();
+    parsed.hash = '';
+    return parsed.toString().replace(/\/+$/, '').toLowerCase();
   } catch {
-    return rawUrl.trim().toLowerCase();
+    return String(rawUrl).trim().toLowerCase();
   }
 }
 
-function makeArticleKey(item) {
-  const guid = (item.guid || '').trim().toLowerCase();
-  const link = normalizeUrl(item.link || '');
-  const base = guid || link || `${item.title || ''}|${item.pubDate || ''}`;
-  return crypto.createHash('sha256').update(base).digest('hex');
-}
-
-function decodeEntities(str = '') {
-  return str
+function decodeEntities(text = '') {
+  return text
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
@@ -68,36 +65,52 @@ function getTag(xml, tagName) {
   return match ? decodeEntities(match[1]) : '';
 }
 
-function extractImageFromXml(itemXml) {
-  const mediaMatch = itemXml.match(/<(?:media:content|media:thumbnail|enclosure)[^>]+url=["']([^"']+)["']/i);
+function extractImage(itemXml) {
+  const mediaMatch = itemXml.match(
+    /<(?:media:content|media:thumbnail|enclosure)[^>]+url=["']([^"']+)["']/i
+  );
   if (mediaMatch) return mediaMatch[1];
   const imgMatch = itemXml.match(/<img[^>]+src=["']([^"']+)["']/i);
   return imgMatch ? imgMatch[1] : '';
 }
 
-function parseRssItems(xml, sourceName) {
+function parseFeedItems(xml, sourceName) {
+  const blocks = xml.match(/<item\b[\s\S]*?<\/item>/gi) || [];
   const items = [];
-  const itemMatches = xml.match(/<item\b[\s\S]*?<\/item>/gi) || [];
-  for (const block of itemMatches) {
+
+  for (const block of blocks) {
     const title = getTag(block, 'title').replace(/<[^>]+>/g, '').trim();
     const link = getTag(block, 'link').trim();
     const guid = getTag(block, 'guid').trim();
     const pubDate = getTag(block, 'pubDate').trim();
     const encoded = getTag(block, 'content:encoded');
-    const desc = getTag(block, 'description');
-    const summaryText = (encoded || desc).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    const image = extractImageFromXml(block);
+    const description = getTag(block, 'description');
+    const summaryText = (encoded || description)
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const image = extractImage(block);
 
     if (title && link) {
       items.push({ source: sourceName, title, link, guid, pubDate, summaryText, image });
     }
   }
+
   return items;
 }
 
+function makeArticleId(item) {
+  const guid = (item.guid || '').trim().toLowerCase();
+  const normalizedLink = normalizeUrl(item.link || '');
+  const seed = guid || normalizedLink || `${item.title}|${item.pubDate}`;
+  return sha256(seed);
+}
+
 async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
-  const signal = options.signal || AbortSignal.timeout(timeoutMs);
-  return fetch(url, { ...options, signal });
+  return fetch(url, {
+    ...options,
+    signal: options.signal || AbortSignal.timeout(timeoutMs),
+  });
 }
 
 async function fetchFullArticle(url, fallbackText = '') {
@@ -106,13 +119,14 @@ async function fetchFullArticle(url, fallbackText = '') {
       url,
       {
         headers: {
-          'User-Agent': 'Mozilla/5.0 (compatible; AmaderBatiaghataNewsBot/1.1)',
+          'User-Agent': 'Mozilla/5.0 (compatible; AmaderBatiaghataNewsBot/1.2)',
           Accept: 'text/html,application/xhtml+xml',
         },
       },
       CONFIG.articleTimeoutMs
     );
     if (!res.ok) return fallbackText;
+
     const html = await res.text();
     const paragraphs = [...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
       .map((m) => decodeEntities(m[1]).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
@@ -127,19 +141,19 @@ async function fetchFullArticle(url, fallbackText = '') {
 }
 
 function limitWords(text = '', maxWords = CONFIG.maxWords) {
-  const words = text.trim().split(/\s+/).filter(Boolean);
-  if (words.length <= maxWords) return text.trim();
+  const words = String(text).trim().split(/\s+/).filter(Boolean);
+  if (words.length <= maxWords) return words.join(' ');
   return `${words.slice(0, maxWords).join(' ')}…`;
 }
 
-async function callGeminiWithRetry(prompt, apiKey) {
+async function callGemini(prompt, apiKey) {
   for (const model of CONFIG.geminiModels) {
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
     for (let attempt = 1; attempt <= CONFIG.maxRetriesPerModel; attempt++) {
       try {
         const res = await fetchWithTimeout(
-          endpoint,
+          url,
           {
             method: 'POST',
             headers: {
@@ -154,43 +168,48 @@ async function callGeminiWithRetry(prompt, apiKey) {
         );
 
         if (res.status === 404) {
-          console.warn(`⚠️ Model ${model} returned 404; trying next fallback model.`);
+          console.warn(`⚠️ Model ${model} returned 404; switching to next model.`);
           break;
         }
 
         if (res.status === 429 || res.status >= 500) {
-          const retryAfterHeader = Number(res.headers.get('retry-after'));
-          const backoff = Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
-            ? retryAfterHeader * 1000
-            : CONFIG.baseRetryDelayMs * 2 ** (attempt - 1) + Math.floor(Math.random() * 800);
-
-          console.warn(`⏳ Gemini ${res.status} on ${model} (attempt ${attempt}/${CONFIG.maxRetriesPerModel}). Waiting ${backoff}ms...`);
-          await sleep(backoff);
+          const retryAfter = Number(res.headers.get('retry-after'));
+          const waitMs =
+            Number.isFinite(retryAfter) && retryAfter > 0
+              ? retryAfter * 1000
+              : CONFIG.baseRetryDelayMs * 2 ** (attempt - 1) + Math.floor(Math.random() * 800);
+          console.warn(`⏳ ${model} HTTP ${res.status} (attempt ${attempt}). Waiting ${waitMs}ms...`);
+          await sleep(waitMs);
           continue;
         }
 
         if (!res.ok) {
-          const errBody = await res.text();
-          throw new Error(`Gemini ${model} HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+          const body = await res.text();
+          throw new Error(`HTTP ${res.status}: ${body.slice(0, 200)}`);
         }
 
         const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim();
-        if (!text) throw new Error(`Empty response from ${model}`);
+        const text =
+          data?.candidates?.[0]?.content?.parts
+            ?.map((part) => part.text || '')
+            .join('')
+            .trim() || '';
+
+        if (!text) throw new Error('Empty Gemini response');
         return { text, model };
       } catch (err) {
-        const isLast = attempt === CONFIG.maxRetriesPerModel;
         console.warn(`⚠️ ${model} attempt ${attempt} failed: ${err.message}`);
-        if (!isLast) {
+        if (attempt < CONFIG.maxRetriesPerModel) {
           await sleep(CONFIG.baseRetryDelayMs * attempt);
         }
       }
     }
   }
+
   throw new Error('All Gemini fallback models failed.');
 }
 
-async function rewriteNews(article, apiKey) {
+async function rewriteArticle(article, apiKey) {
   const prompt = [
     'নিচের সংবাদটি সহজ, নির্ভুল ও নিরপেক্ষ বাংলায় পুনর্লিখন করো।',
     'নিয়ম:',
@@ -201,8 +220,8 @@ async function rewriteNews(article, apiKey) {
     `মূল তথ্য: ${article.body.slice(0, 4500)}`,
   ].join('\n');
 
-  const { text, model } = await callGeminiWithRetry(prompt, apiKey);
-  return { rewritten: limitWords(text, CONFIG.maxWords), model };
+  const { text, model } = await callGemini(prompt, apiKey);
+  return { content: limitWords(text, CONFIG.maxWords), model };
 }
 
 async function readJsonSafe(filePath, fallback) {
@@ -214,9 +233,9 @@ async function readJsonSafe(filePath, fallback) {
   }
 }
 
-function formatDhakaTime(dateInput) {
-  const d = dateInput ? new Date(dateInput) : new Date();
-  const valid = Number.isNaN(d.getTime()) ? new Date() : d;
+function formatDhakaTime(dateValue) {
+  const date = dateValue ? new Date(dateValue) : new Date();
+  const valid = Number.isNaN(date.getTime()) ? new Date() : date;
   return new Intl.DateTimeFormat('bn-BD', {
     timeZone: CONFIG.timezone,
     dateStyle: 'medium',
@@ -227,16 +246,16 @@ function formatDhakaTime(dateInput) {
 async function main() {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
-    throw new Error('Missing GEMINI_API_KEY environment variable.');
+    throw new Error('GEMINI_API_KEY environment variable is missing.');
   }
 
   const existingNews = await readJsonSafe(NEWS_FILE, []);
-  const seenData = await readJsonSafe(SEEN_FILE, []);
+  const seenList = await readJsonSafe(SEEN_FILE, []);
+  const seenSet = new Set(Array.isArray(seenList) ? seenList : []);
 
-  const seenSet = new Set(Array.isArray(seenData) ? seenData : []);
-  for (const n of existingNews) {
-    if (n.id) seenSet.add(n.id);
-    if (n.link) seenSet.add(crypto.createHash('sha256').update(normalizeUrl(n.link)).digest('hex'));
+  for (const item of existingNews) {
+    if (item.id) seenSet.add(String(item.id));
+    if (item.link) seenSet.add(sha256(normalizeUrl(item.link)));
   }
 
   const candidates = [];
@@ -245,8 +264,7 @@ async function main() {
       const res = await fetchWithTimeout(feed.url, {}, CONFIG.feedTimeoutMs);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const xml = await res.text();
-      const parsed = parseRssItems(xml, feed.name);
-      candidates.push(...parsed);
+      candidates.push(...parseFeedItems(xml, feed.name));
     } catch (err) {
       console.warn(`⚠️ Feed error (${feed.name}): ${err.message}`);
     }
@@ -255,8 +273,8 @@ async function main() {
   const batchKeys = new Set();
   const freshItems = [];
   for (const item of candidates) {
-    const id = makeArticleKey(item);
-    const linkHash = crypto.createHash('sha256').update(normalizeUrl(item.link)).digest('hex');
+    const id = makeArticleId(item);
+    const linkHash = sha256(normalizeUrl(item.link));
     if (seenSet.has(id) || seenSet.has(linkHash) || batchKeys.has(id) || batchKeys.has(linkHash)) {
       continue;
     }
@@ -265,10 +283,11 @@ async function main() {
     if (freshItems.length >= CONFIG.maxArticlesPerRun) break;
   }
 
-  const newlyProcessed = [];
+  const newlyAdded = [];
   for (let i = 0; i < freshItems.length; i++) {
     const item = freshItems[i];
     const body = await fetchFullArticle(item.link, item.summaryText);
+
     if (!body) {
       seenSet.add(item.id);
       seenSet.add(item.linkHash);
@@ -276,11 +295,11 @@ async function main() {
     }
 
     try {
-      const { rewritten, model } = await rewriteNews({ ...item, body }, apiKey);
-      newlyProcessed.push({
+      const { content, model } = await rewriteArticle({ ...item, body }, apiKey);
+      newlyAdded.push({
         id: item.id,
         title: item.title,
-        content: rewritten,
+        content,
         source: item.source,
         link: item.link,
         image: item.image,
@@ -291,7 +310,7 @@ async function main() {
       seenSet.add(item.linkHash);
       console.log(`✅ Rewritten [${model}]: ${item.title}`);
     } catch (err) {
-      console.error(`❌ Failed rewriting (${item.title}): ${err.message}`);
+      console.error(`❌ Failed (${item.title}): ${err.message}`);
     }
 
     if (i < freshItems.length - 1) {
@@ -299,13 +318,13 @@ async function main() {
     }
   }
 
-  const mergedNews = [...newlyProcessed, ...existingNews].slice(0, CONFIG.maxStoredNews);
+  const mergedNews = [...newlyAdded, ...existingNews].slice(0, CONFIG.maxStoredNews);
   const updatedSeen = [...seenSet].slice(-CONFIG.maxSeenHashes);
 
   await fs.writeFile(NEWS_FILE, JSON.stringify(mergedNews, null, 2), 'utf8');
   await fs.writeFile(SEEN_FILE, JSON.stringify(updatedSeen, null, 2), 'utf8');
 
-  console.log(`Done. Added ${newlyProcessed.length} new items. Total stored: ${mergedNews.length}`);
+  console.log(`Done. Added ${newlyAdded.length} new articles. Total in news.json: ${mergedNews.length}`);
 }
 
 main().catch((err) => {
