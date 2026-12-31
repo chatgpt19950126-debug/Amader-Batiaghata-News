@@ -96,7 +96,7 @@ async function fetchFullArticle(url) {
 }
 
 /**
- * Gemini API দিয়ে খবরটি সর্বোচ্চ ৭০০ শব্দের মধ্যে বিস্তারিত রিরাইট করে
+ * Gemini API দিয়ে খবরটি সর্বোচ্চ ৫০০ শব্দের মধ্যে বিস্তারিত রিরাইট করে
  */
 async function rewriteWithGemini(title, rawContent) {
   if (!GEMINI_API_KEY || !rawContent) {
@@ -105,7 +105,7 @@ async function rewriteWithGemini(title, rawContent) {
 
   const prompt = `আপনি একজন দক্ষ বাংলা সংবাদ সম্পাদক। নিচের খবরটি সহজ, তথ্যবহুল ও সাবলীল বাংলায় বিস্তারিতভাবে রিরাইট করুন।
 শর্তাবলি:
-১. সর্বোচ্চ ৭০০ শব্দের মধ্যে রাখুন (মূল তথ্যের বাইরে কিছু কল্পনা করবেন না)।
+১. সর্বোচ্চ ৫০০ শব্দের মধ্যে রাখুন (মূল তথ্যের বাইরে কিছু কল্পনা করবেন না)।
 ২. কয়েকটি ছোট প্যারাগ্রাফে ভাগ করুন যেন ফেসবুকে পড়তে সুবিধা হয়।
 ৩. কোনো ভূমিকা, আলাদা শিরোনাম বা হ্যাশট্যাগ দেবেন না।
 
@@ -124,7 +124,7 @@ async function rewriteWithGemini(title, rawContent) {
           contents: [{ parts: [{ text: prompt }] }],
           generationConfig: {
             temperature: 0.4,
-            maxOutputTokens: 1600
+            maxOutputTokens: 1200
           }
         }),
         signal: AbortSignal.timeout(25000)
