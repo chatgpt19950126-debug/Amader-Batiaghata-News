@@ -70,15 +70,9 @@ function decodeEntities(text = '') {
 }
 
 function upgradeImageUrl(url = '') {
-  const clean = decodeEntities(url);
+  const clean = decodeEntities(url).trim();
   if (!clean) return '';
-  if (clean.includes('ichef.bbci.co.uk')) {
-    return clean
-      .replace(/\/news\/\d+\//i, '/news/800/')
-      .replace(/\/ace\/standard\/\d+\//i, '/ace/standard/800/')
-      .replace(/\/cpsprodpb\/\w+\/live\/[a-z0-9-]+\.jpg/i, (m) => m);
-  }
-  return clean;
+  return clean.replace(/^http:\/\//i, 'https://');
 }
 
 function getTag(xml, tagName) {
@@ -319,7 +313,6 @@ async function main() {
     }
   }
 
-  // প্রতিটি সোর্স থেকে পালাক্রমে (Round-Robin) নতুন খবর বাছাই
   const bySource = new Map();
   for (const item of candidates) {
     const id = makeArticleId(item);
