@@ -21,7 +21,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -52,6 +52,6 @@ jobs:
             exit 0
           fi
 
-          git pull --rebase --autostash origin main || true
+          git pull --rebase --autostash origin main
           git commit -m "chore: update news.json and seen.json [skip ci]"
           git push origin HEAD:main
