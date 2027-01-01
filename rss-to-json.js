@@ -28,6 +28,7 @@ const CONFIG = {
 const FEEDS = [
   { name: 'প্রথম আলো', url: 'https://www.prothomalo.com/feed/' },
   { name: 'দ্য ডেইলি স্টার', url: 'https://bangla.thedailystar.net/rss.xml' },
+  { name: 'বিবিসি বাংলা', url: 'https://feeds.bbci.co.uk/bengali/rss.xml' },
 ];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
