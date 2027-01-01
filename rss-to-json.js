@@ -27,6 +27,7 @@ const CONFIG = {
 
 const FEEDS = [
   { name: 'প্রথম আলো', url: 'https://www.prothomalo.com/feed/' },
+  { name: 'দ্য ডেইলি স্টার', url: 'https://bangla.thedailystar.net/rss.xml' },
 ];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -55,7 +56,8 @@ function decodeEntities(text = '') {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
+    .replace(/&#39;|&#x27;/gi, "'")
+    .replace(/&nbsp;/g, ' ')
     .trim();
 }
 
@@ -74,6 +76,13 @@ function extractImage(itemXml) {
   return imgMatch ? imgMatch[1] : '';
 }
 
+function extractOgImage(html = '') {
+  const match =
+    html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
+  return match ? decodeEntities(match[1]) : '';
+}
+
 function parseFeedItems(xml, sourceName) {
   const blocks = xml.match(/<item\b[\s\S]*?<\/item>/gi) || [];
   const items = [];
@@ -90,9 +99,11 @@ function parseFeedItems(xml, sourceName) {
       .replace(/\s+/g, ' ')
       .trim();
     const image = extractImage(block);
+    const parsedTime = pubDate ? Date.parse(pubDate) : NaN;
+    const timestamp = Number.isNaN(parsedTime) ? 0 : parsedTime;
 
     if (title && link) {
-      items.push({ source: sourceName, title, link, guid, pubDate, summaryText, image });
+      items.push({ source: sourceName, title, link, guid, pubDate, timestamp, summaryText, image });
     }
   }
 
@@ -113,7 +124,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
   });
 }
 
-async function fetchFullArticle(url, fallbackText = '') {
+async function fetchFullArticle(url, fallbackText = '', fallbackImage = '') {
   try {
     const res = await fetchWithTimeout(
       url,
@@ -125,7 +136,7 @@ async function fetchFullArticle(url, fallbackText = '') {
       },
       CONFIG.articleTimeoutMs
     );
-    if (!res.ok) return fallbackText;
+    if (!res.ok) return { body: fallbackText, image: fallbackImage };
 
     const html = await res.text();
     const paragraphs = [...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
@@ -133,10 +144,15 @@ async function fetchFullArticle(url, fallbackText = '') {
       .filter((p) => p.length > 45);
 
     const combined = paragraphs.slice(0, 12).join('\n\n');
-    return combined.length > fallbackText.length ? combined : fallbackText;
+    const ogImage = !fallbackImage ? extractOgImage(html) : '';
+
+    return {
+      body: combined.length > fallbackText.length ? combined : fallbackText,
+      image: fallbackImage || ogImage,
+    };
   } catch (err) {
     console.warn(`⚠️ Article fetch fallback (${url}): ${err.name || err.message}`);
-    return fallbackText;
+    return { body: fallbackText, image: fallbackImage };
   }
 }
 
@@ -270,6 +286,9 @@ async function main() {
     }
   }
 
+  // দুই পত্রিকার খবর সময়ের ভিত্তিতে মিশ্রভাবে নতুন থেকে পুরোনো সাজানো
+  candidates.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+
   const batchKeys = new Set();
   const freshItems = [];
   for (const item of candidates) {
@@ -279,6 +298,7 @@ async function main() {
       continue;
     }
     batchKeys.add(id);
+    batchKeys.add(linkHash);
     freshItems.push({ ...item, id, linkHash });
     if (freshItems.length >= CONFIG.maxArticlesPerRun) break;
   }
@@ -286,7 +306,7 @@ async function main() {
   const newlyAdded = [];
   for (let i = 0; i < freshItems.length; i++) {
     const item = freshItems[i];
-    const body = await fetchFullArticle(item.link, item.summaryText);
+    const { body, image } = await fetchFullArticle(item.link, item.summaryText, item.image);
 
     if (!body) {
       seenSet.add(item.id);
@@ -302,13 +322,14 @@ async function main() {
         content,
         source: item.source,
         link: item.link,
-        image: item.image,
+        image,
         publishedAt: formatDhakaTime(item.pubDate),
+        timestamp: item.timestamp || Date.now(),
         modelUsed: model,
       });
       seenSet.add(item.id);
       seenSet.add(item.linkHash);
-      console.log(`✅ Rewritten [${model}]: ${item.title}`);
+      console.log(`✅ Rewritten [${item.source} | ${model}]: ${item.title}`);
     } catch (err) {
       console.error(`❌ Failed (${item.title}): ${err.message}`);
     }
