@@ -277,30 +277,54 @@ async function main() {
   const candidates = [];
   for (const feed of FEEDS) {
     try {
-      const res = await fetchWithTimeout(feed.url, {}, CONFIG.feedTimeoutMs);
+      const res = await fetchWithTimeout(
+        feed.url,
+        {
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; AmaderBatiaghataNewsBot/1.2)',
+            Accept: 'application/rss+xml, application/xml, text/xml',
+          },
+        },
+        CONFIG.feedTimeoutMs
+      );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const xml = await res.text();
-      candidates.push(...parseFeedItems(xml, feed.name));
+      const parsedItems = parseFeedItems(xml, feed.name);
+      console.log(`Fetched ${parsedItems.length} from ${feed.name}`);
+      candidates.push(...parsedItems);
     } catch (err) {
       console.warn(`⚠️ Feed error (${feed.name}): ${err.message}`);
     }
   }
 
-  // দুই পত্রিকার খবর সময়ের ভিত্তিতে মিশ্রভাবে নতুন থেকে পুরোনো সাজানো
-  candidates.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-
-  const batchKeys = new Set();
-  const freshItems = [];
+  // প্রতিটি সোর্স থেকে পালাক্রমে (Round-Robin) নতুন খবর বাছাই
+  const bySource = new Map();
   for (const item of candidates) {
     const id = makeArticleId(item);
     const linkHash = sha256(normalizeUrl(item.link));
-    if (seenSet.has(id) || seenSet.has(linkHash) || batchKeys.has(id) || batchKeys.has(linkHash)) {
-      continue;
+    if (seenSet.has(id) || seenSet.has(linkHash)) continue;
+    if (!bySource.has(item.source)) bySource.set(item.source, []);
+    bySource.get(item.source).push({ ...item, id, linkHash });
+  }
+
+  for (const list of bySource.values()) {
+    list.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  }
+
+  const queues = [...bySource.values()];
+  const batchKeys = new Set();
+  const freshItems = [];
+
+  while (freshItems.length < CONFIG.maxArticlesPerRun && queues.some((q) => q.length > 0)) {
+    for (const q of queues) {
+      const item = q.shift();
+      if (!item) continue;
+      if (batchKeys.has(item.id) || batchKeys.has(item.linkHash)) continue;
+      batchKeys.add(item.id);
+      batchKeys.add(item.linkHash);
+      freshItems.push(item);
+      if (freshItems.length >= CONFIG.maxArticlesPerRun) break;
     }
-    batchKeys.add(id);
-    batchKeys.add(linkHash);
-    freshItems.push({ ...item, id, linkHash });
-    if (freshItems.length >= CONFIG.maxArticlesPerRun) break;
   }
 
   const newlyAdded = [];
