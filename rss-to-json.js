@@ -50,6 +50,13 @@ function normalizeUrl(rawUrl = '') {
   }
 }
 
+function normalizeTitle(title = '') {
+  return String(title)
+    .toLowerCase()
+    .replace(/[‘’'“”".,।!?:;–—\-\s]+/g, '')
+    .trim();
+}
+
 function decodeEntities(text = '') {
   return text
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
@@ -62,6 +69,18 @@ function decodeEntities(text = '') {
     .trim();
 }
 
+function upgradeImageUrl(url = '') {
+  const clean = decodeEntities(url);
+  if (!clean) return '';
+  if (clean.includes('ichef.bbci.co.uk')) {
+    return clean
+      .replace(/\/news\/\d+\//i, '/news/800/')
+      .replace(/\/ace\/standard\/\d+\//i, '/ace/standard/800/')
+      .replace(/\/cpsprodpb\/\w+\/live\/[a-z0-9-]+\.jpg/i, (m) => m);
+  }
+  return clean;
+}
+
 function getTag(xml, tagName) {
   const regex = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, 'i');
   const match = xml.match(regex);
@@ -72,16 +91,16 @@ function extractImage(itemXml) {
   const mediaMatch = itemXml.match(
     /<(?:media:content|media:thumbnail|enclosure)[^>]+url=["']([^"']+)["']/i
   );
-  if (mediaMatch) return mediaMatch[1];
+  if (mediaMatch) return upgradeImageUrl(mediaMatch[1]);
   const imgMatch = itemXml.match(/<img[^>]+src=["']([^"']+)["']/i);
-  return imgMatch ? imgMatch[1] : '';
+  return imgMatch ? upgradeImageUrl(imgMatch[1]) : '';
 }
 
 function extractOgImage(html = '') {
   const match =
     html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
     html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i);
-  return match ? decodeEntities(match[1]) : '';
+  return match ? upgradeImageUrl(match[1]) : '';
 }
 
 function parseFeedItems(xml, sourceName) {
@@ -137,7 +156,7 @@ async function fetchFullArticle(url, fallbackText = '', fallbackImage = '') {
       },
       CONFIG.articleTimeoutMs
     );
-    if (!res.ok) return { body: fallbackText, image: fallbackImage };
+    if (!res.ok) return { body: fallbackText, image: upgradeImageUrl(fallbackImage) };
 
     const html = await res.text();
     const paragraphs = [...html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
@@ -145,15 +164,16 @@ async function fetchFullArticle(url, fallbackText = '', fallbackImage = '') {
       .filter((p) => p.length > 45);
 
     const combined = paragraphs.slice(0, 12).join('\n\n');
-    const ogImage = !fallbackImage ? extractOgImage(html) : '';
+    const ogImage = extractOgImage(html);
+    const bestImage = upgradeImageUrl(ogImage || fallbackImage);
 
     return {
       body: combined.length > fallbackText.length ? combined : fallbackText,
-      image: fallbackImage || ogImage,
+      image: bestImage,
     };
   } catch (err) {
     console.warn(`⚠️ Article fetch fallback (${url}): ${err.name || err.message}`);
-    return { body: fallbackText, image: fallbackImage };
+    return { body: fallbackText, image: upgradeImageUrl(fallbackImage) };
   }
 }
 
@@ -273,6 +293,7 @@ async function main() {
   for (const item of existingNews) {
     if (item.id) seenSet.add(String(item.id));
     if (item.link) seenSet.add(sha256(normalizeUrl(item.link)));
+    if (item.title) seenSet.add(sha256(normalizeTitle(item.title)));
   }
 
   const candidates = [];
@@ -303,9 +324,10 @@ async function main() {
   for (const item of candidates) {
     const id = makeArticleId(item);
     const linkHash = sha256(normalizeUrl(item.link));
-    if (seenSet.has(id) || seenSet.has(linkHash)) continue;
+    const titleHash = sha256(normalizeTitle(item.title));
+    if (seenSet.has(id) || seenSet.has(linkHash) || seenSet.has(titleHash)) continue;
     if (!bySource.has(item.source)) bySource.set(item.source, []);
-    bySource.get(item.source).push({ ...item, id, linkHash });
+    bySource.get(item.source).push({ ...item, id, linkHash, titleHash });
   }
 
   for (const list of bySource.values()) {
@@ -320,9 +342,16 @@ async function main() {
     for (const q of queues) {
       const item = q.shift();
       if (!item) continue;
-      if (batchKeys.has(item.id) || batchKeys.has(item.linkHash)) continue;
+      if (
+        batchKeys.has(item.id) ||
+        batchKeys.has(item.linkHash) ||
+        batchKeys.has(item.titleHash)
+      ) {
+        continue;
+      }
       batchKeys.add(item.id);
       batchKeys.add(item.linkHash);
+      batchKeys.add(item.titleHash);
       freshItems.push(item);
       if (freshItems.length >= CONFIG.maxArticlesPerRun) break;
     }
@@ -336,6 +365,7 @@ async function main() {
     if (!body) {
       seenSet.add(item.id);
       seenSet.add(item.linkHash);
+      seenSet.add(item.titleHash);
       continue;
     }
 
@@ -354,6 +384,7 @@ async function main() {
       });
       seenSet.add(item.id);
       seenSet.add(item.linkHash);
+      seenSet.add(item.titleHash);
       console.log(`✅ Rewritten [${item.source} | ${model}]: ${item.title}`);
     } catch (err) {
       console.error(`❌ Failed (${item.title}): ${err.message}`);
